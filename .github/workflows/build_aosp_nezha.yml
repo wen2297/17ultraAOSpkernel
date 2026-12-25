@@ -1,0 +1,217 @@
+name: Build Xiaomi 17 Ultra (nezha) AOSP Clean Rootless GKI Kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_repo:
+        description: 'Upstream kernel repository (owner/repo)'
+        required: true
+        default: 'JohnTheFarm3r/android_kernel_xiaomi_nezha'
+      upstream_ref:
+        description: 'Upstream branch, tag, or commit SHA'
+        required: true
+        default: 'main'
+  push:
+    paths:
+      - 'arch/arm64/configs/vendor/nezha_aosp.fragment'
+      - 'AnyKernel3/anykernel.sh'
+      - '.github/workflows/build_aosp_nezha.yml'
+  pull_request:
+    paths:
+      - 'arch/arm64/configs/vendor/nezha_aosp.fragment'
+      - 'AnyKernel3/anykernel.sh'
+      - '.github/workflows/build_aosp_nezha.yml'
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM_REPO: ${{ github.event.inputs.upstream_repo || 'JohnTheFarm3r/android_kernel_xiaomi_nezha' }}
+  UPSTREAM_REF: ${{ github.event.inputs.upstream_ref || 'main' }}
+  # Matches upstream build.config.constants (android16-6.12, KMI_GENERATION=6)
+  CLANG_VERSION: r536225
+  ARCH: arm64
+  SUBARCH: arm64
+
+jobs:
+  build-aosp-rootless:
+    name: Build Clean Rootless GKI Image & AnyKernel3 Zip
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout overlay repository
+        uses: actions/checkout@v4
+        with:
+          path: overlay
+
+      - name: Install host build dependencies (without host libbpf-dev)
+        run: |
+          sudo apt-get update
+          # Note: Do NOT install libbpf-dev so host /usr/include/bpf does not shadow
+          # the kernel's in-tree tools/lib/bpf headers when building resolve_btfids.
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ccache cpio curl dwarves flex git \
+            libelf-dev libssl-dev lld llvm pkg-config python3 rsync unzip zip zlib1g-dev
+
+      - name: Cache AOSP Clang (${{ env.CLANG_VERSION }})
+        id: cache-clang
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/toolchain/clang-${{ env.CLANG_VERSION }}
+          key: aosp-clang-${{ runner.os }}-${{ env.CLANG_VERSION }}
+
+      - name: Download AOSP Clang (${{ env.CLANG_VERSION }})
+        if: steps.cache-clang.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "${{ github.workspace }}/toolchain/clang-${{ env.CLANG_VERSION }}"
+          curl -fsSL \
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-${{ env.CLANG_VERSION }}.tar.gz" \
+            | tar -xz -C "${{ github.workspace }}/toolchain/clang-${{ env.CLANG_VERSION }}"
+
+      - name: Clone upstream Xiaomi 17 Ultra (nezha) kernel
+        run: |
+          git clone --depth=1 --branch "${{ env.UPSTREAM_REF }}" \
+            "https://github.com/${{ env.UPSTREAM_REPO }}.git" \
+            "${{ github.workspace }}/kernel"
+          cd "${{ github.workspace }}/kernel"
+          echo "UPSTREAM_SHA=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+          echo "KERNEL_VERSION=$(make -s kernelversion)" >> "$GITHUB_ENV"
+          git log -n 1 --oneline
+
+      - name: Overlay clean rootless Kconfig fragment
+        run: |
+          mkdir -p "${{ github.workspace }}/kernel/arch/arm64/configs/vendor"
+          cp "${{ github.workspace }}/overlay/arch/arm64/configs/vendor/nezha_aosp.fragment" \
+             "${{ github.workspace }}/kernel/arch/arm64/configs/vendor/nezha_aosp.fragment"
+
+      - name: Generate merged .config (gki_defconfig + nezha_aosp.fragment)
+        run: |
+          export PATH="${{ github.workspace }}/toolchain/clang-${{ env.CLANG_VERSION }}/bin:$PATH"
+          cd "${{ github.workspace }}/kernel"
+          mkdir -p out
+          ARCH=arm64 LLVM=1 LLVM_IAS=1 scripts/kconfig/merge_config.sh -m -O out \
+            arch/arm64/configs/gki_defconfig \
+            arch/arm64/configs/vendor/nezha_aosp.fragment
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+
+      - name: Pre-build fail-safe .config verification
+        run: |
+          CONFIG="${{ github.workspace }}/kernel/out/.config"
+          FAIL=0
+
+          require_cfg() {
+            local pattern="$1"
+            if ! grep -qx "$pattern" "$CONFIG"; then
+              echo "::error::Missing required config: $pattern"
+              FAIL=1
+            else
+              echo "[OK] $pattern"
+            fi
+          }
+
+          forbid_cfg() {
+            local pattern="$1"
+            if grep -qx "$pattern" "$CONFIG"; then
+              echo "::error::Forbidden config detected: $pattern"
+              FAIL=1
+            else
+              echo "[OK] Absent: $pattern"
+            fi
+          }
+
+          echo "=== 1. GKI 2.0 / KMI 6 Red Lines ==="
+          require_cfg 'CONFIG_ARM64_4K_PAGES=y'
+          forbid_cfg  'CONFIG_ARM64_16K_PAGES=y'
+          forbid_cfg  'CONFIG_ARM64_64K_PAGES=y'
+          require_cfg 'CONFIG_MODULES=y'
+          require_cfg 'CONFIG_MODVERSIONS=y'
+          require_cfg 'CONFIG_ANDROID_VENDOR_HOOKS=y'
+          forbid_cfg  'CONFIG_MODULE_SIG_FORCE=y'
+          forbid_cfg  'CONFIG_LOCALVERSION_AUTO=y'
+
+          echo "=== 2. Clean Rootless Guarantee ==="
+          forbid_cfg  'CONFIG_KSU=y'
+          forbid_cfg  'CONFIG_KSU_SUSFS=y'
+
+          echo "=== 3. AOSP Filesystems & SELinux ==="
+          require_cfg 'CONFIG_EROFS_FS=y'
+          require_cfg 'CONFIG_F2FS_FS=y'
+          require_cfg 'CONFIG_FS_ENCRYPTION_INLINE_CRYPT=y'
+          require_cfg 'CONFIG_OVERLAY_FS=y'
+          require_cfg 'CONFIG_SECURITY_SELINUX=y'
+
+          echo "=== 4. Xiaomi Secure VM (Gunyah / KVM / pKVM) ==="
+          require_cfg 'CONFIG_KVM=y'
+          require_cfg 'CONFIG_GUNYAH=y'
+          require_cfg 'CONFIG_GUNYAH_QCOM_TRUSTED_VM=y'
+          require_cfg 'CONFIG_PKVM_PVIOMMU=y'
+
+          echo "=== 5. Zero-KMI-Risk Optimizations ==="
+          require_cfg 'CONFIG_LTO_CLANG_THIN=y'
+          require_cfg 'CONFIG_TCP_CONG_BBR=y'
+          require_cfg 'CONFIG_DEFAULT_BBR=y'
+          require_cfg 'CONFIG_DEFAULT_TCP_CONG="bbr"'
+          require_cfg 'CONFIG_NET_SCH_FQ=y'
+
+          echo "=== 6. ZRAM / ZSMALLOC Must Not Be Forced Built-In ==="
+          forbid_cfg  'CONFIG_ZRAM=y'
+          forbid_cfg  'CONFIG_ZSMALLOC=y'
+
+          if [ "$FAIL" -ne 0 ]; then
+            echo "::error::Pre-build .config verification failed! Aborting build."
+            exit 1
+          fi
+          echo "All pre-build .config safety checks passed!"
+
+      - name: Build GKI kernel Image (LLVM/Clang)
+        run: |
+          export PATH="${{ github.workspace }}/toolchain/clang-${{ env.CLANG_VERSION }}/bin:$PATH"
+          cd "${{ github.workspace }}/kernel"
+          make -j"$(nproc)" \
+            O=out \
+            ARCH=arm64 \
+            LLVM=1 \
+            LLVM_IAS=1 \
+            Image
+
+      - name: Package AnyKernel3 zip (boot partition only)
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git "${{ github.workspace }}/AnyKernel3"
+          cp "${{ github.workspace }}/overlay/AnyKernel3/anykernel.sh" "${{ github.workspace }}/AnyKernel3/anykernel.sh"
+          chmod +x "${{ github.workspace }}/AnyKernel3/anykernel.sh"
+
+          # Verify AnyKernel3 strictly targets boot partition only (Boot v4 ramdisk-less)
+          AK3="${{ github.workspace }}/AnyKernel3/anykernel.sh"
+          grep -qx 'BLOCK=boot;' "$AK3"
+          grep -qx 'IS_SLOT_DEVICE=1;' "$AK3"
+          grep -qx 'do.modules=0' "$AK3"
+          grep -qx 'do.systemless=0' "$AK3"
+          grep -qx 'device.name1=nezha' "$AK3"
+          grep -qx 'split_boot;' "$AK3"
+          grep -qx 'flash_boot;' "$AK3"
+          if grep -Eq '^(dump_boot|write_boot|unpack_ramdisk|repack_ramdisk)' "$AK3"; then
+            echo "::error::Forbidden ramdisk operation detected in anykernel.sh!"
+            exit 1
+          fi
+          if grep -Eq '^BLOCK=(init_boot|vendor_boot|dtbo)' "$AK3"; then
+            echo "::error::Forbidden partition target detected in anykernel.sh!"
+            exit 1
+          fi
+
+          cp "${{ github.workspace }}/kernel/out/arch/arm64/boot/Image" "${{ github.workspace }}/AnyKernel3/Image"
+          ZIP_NAME="AnyKernel3-nezha-AOSP-rootless-${{ env.KERNEL_VERSION }}-${{ env.UPSTREAM_SHA }}.zip"
+          cd "${{ github.workspace }}/AnyKernel3"
+          zip -r9 "${{ github.workspace }}/${ZIP_NAME}" . -x '.git*' 'README.md' '*placeholder'
+          cd "${{ github.workspace }}"
+          sha256sum "${ZIP_NAME}" > "${ZIP_NAME}.sha256"
+          echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
+
+      - name: Upload AnyKernel3 zip and final .config
+        uses: actions/upload-artifact@v4
+        with:
+          name: nezha-aosp-rootless-${{ env.KERNEL_VERSION }}-${{ env.UPSTREAM_SHA }}
+          path: |
+            ${{ github.workspace }}/${{ env.ZIP_NAME }}
+            ${{ github.workspace }}/${{ env.ZIP_NAME }}.sha256
+            ${{ github.workspace }}/kernel/out/.config
+          retention-days: 30

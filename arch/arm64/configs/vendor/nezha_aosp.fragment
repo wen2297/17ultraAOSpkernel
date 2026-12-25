@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: GPL-2.0
+#
+# Xiaomi 17 Ultra (nezha / SM8850) - Clean Rootless AOSP / LineageOS 24 GKI Fragment
+# Upstream base: JohnTheFarm3r/android_kernel_xiaomi_nezha (main, Linux 6.12.92, Android 16 GKI KMI 6)
+# Base defconfig: arch/arm64/configs/gki_defconfig (NEVER mutated directly)
+#
+# Usage:
+#   scripts/kconfig/merge_config.sh -m -O out \
+#       arch/arm64/configs/gki_defconfig \
+#       arch/arm64/configs/vendor/nezha_aosp.fragment
+
+# =============================================================================
+# 1. GKI 2.0 / KMI 6 Red Lines (Required for stock/AOSP system_dlkm & vendor_dlkm)
+# =============================================================================
+CONFIG_ARM64_4K_PAGES=y
+# CONFIG_ARM64_16K_PAGES is not set
+# CONFIG_ARM64_64K_PAGES is not set
+CONFIG_MODULES=y
+CONFIG_MODVERSIONS=y
+CONFIG_ANDROID_VENDOR_HOOKS=y
+# CONFIG_MODULE_SIG_FORCE is not set
+# CONFIG_LOCALVERSION_AUTO is not set
+
+# =============================================================================
+# 2. Clean Rootless Guarantee (Avoid conflict with existing init_boot Root)
+# =============================================================================
+# CONFIG_KSU is not set
+# CONFIG_KSU_SUSFS is not set
+
+# =============================================================================
+# 3. AOSP / LineageOS 24 Filesystems, Inline Encryption & SELinux Enforcing
+# =============================================================================
+CONFIG_EROFS_FS=y
+CONFIG_EROFS_FS_ZIP=y
+CONFIG_EROFS_FS_ZIP_ZSTD=y
+CONFIG_F2FS_FS=y
+CONFIG_F2FS_FS_SECURITY=y
+CONFIG_FS_ENCRYPTION=y
+CONFIG_FS_ENCRYPTION_INLINE_CRYPT=y
+CONFIG_BLK_INLINE_ENCRYPTION=y
+CONFIG_BLK_INLINE_ENCRYPTION_FALLBACK=y
+CONFIG_OVERLAY_FS=y
+CONFIG_SECURITY_SELINUX=y
+
+# =============================================================================
+# 4. Preserve Upstream Xiaomi Secure VM (Gunyah / KVM / pKVM)
+# =============================================================================
+CONFIG_KVM=y
+CONFIG_GUNYAH=y
+CONFIG_GUNYAH_IRQFD=y
+CONFIG_GUNYAH_IOEVENTFD=y
+CONFIG_GUNYAH_QCOM_TRUSTED_VM=y
+CONFIG_VFIO_PKVM_IOMMU=y
+CONFIG_ARM_PKVM_GUEST=y
+CONFIG_PKVM_PVIOMMU=y
+
+# =============================================================================
+# 5. Zero-KMI-Risk Optimizations (ThinLTO + BBR + FQ)
+# =============================================================================
+CONFIG_LTO_CLANG_THIN=y
+CONFIG_TCP_CONG_BBR=y
+CONFIG_DEFAULT_BBR=y
+CONFIG_DEFAULT_TCP_CONG="bbr"
+CONFIG_NET_SCH_FQ=y
+
+# =============================================================================
+# NOTE on ZRAM / ZSMALLOC:
+# Do NOT force CONFIG_ZRAM=y or CONFIG_ZSMALLOC=y here.
+# Upstream gki_defconfig builds them as loadable modules (=m) to preserve
+# GKI 2.0 / system_dlkm compatibility.
+# =============================================================================
