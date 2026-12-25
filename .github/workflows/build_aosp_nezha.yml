@@ -204,6 +204,11 @@ jobs:
       - name: Package AnyKernel3 zip (boot partition only)
         run: |
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git "${{ github.workspace }}/AnyKernel3"
+          rm -rf /tmp/ak3-arm64-tools
+          git clone --depth=1 --branch arm64-tools https://github.com/osm0sis/AnyKernel3.git /tmp/ak3-arm64-tools
+          # Note: osm0sis/AnyKernel3 arm64-tools stores binaries at branch root (no tools/ subdir)
+          find /tmp/ak3-arm64-tools -maxdepth 1 -type f -exec cp -af {} "${{ github.workspace }}/AnyKernel3/tools/" \;
+          chmod +x "${{ github.workspace }}/AnyKernel3/tools/"*
           cp "${{ github.workspace }}/overlay/AnyKernel3/anykernel.sh" "${{ github.workspace }}/AnyKernel3/anykernel.sh"
           chmod +x "${{ github.workspace }}/AnyKernel3/anykernel.sh"
 
@@ -224,6 +229,10 @@ jobs:
             echo "::error::Forbidden partition target detected in anykernel.sh!"
             exit 1
           fi
+
+          # Verify pure 64-bit (ELF64 / AArch64) AnyKernel3 tools for SM8850
+          readelf -h "${{ github.workspace }}/AnyKernel3/tools/busybox" | grep -q 'ELF64'
+          readelf -h "${{ github.workspace }}/AnyKernel3/tools/magiskboot" | grep -q 'ELF64'
 
           cp "${{ github.workspace }}/kernel/out/arch/arm64/boot/Image" "${{ github.workspace }}/AnyKernel3/Image"
           ZIP_NAME="AnyKernel3-nezha-AOSP-rootless-${{ env.KERNEL_VERSION }}-${{ env.UPSTREAM_SHA }}.zip"
