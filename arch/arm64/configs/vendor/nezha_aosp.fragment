@@ -20,6 +20,9 @@ CONFIG_MODVERSIONS=y
 CONFIG_ANDROID_VENDOR_HOOKS=y
 # CONFIG_MODULE_SIG_FORCE is not set
 # CONFIG_LOCALVERSION_AUTO is not set
+CONFIG_LOCALVERSION="-android16-6-g7b4583c04045-4k"
+# CONFIG_TRIM_UNUSED_KSYMS is not set
+CONFIG_DEBUG_INFO_BTF=y
 
 # =============================================================================
 # 2. Clean Rootless Guarantee (Avoid conflict with existing init_boot Root)
@@ -58,6 +61,8 @@ CONFIG_PKVM_PVIOMMU=y
 # 5. Zero-KMI-Risk Optimizations (ThinLTO + BBR + FQ)
 # =============================================================================
 CONFIG_LTO_CLANG_THIN=y
+# CONFIG_LTO_CLANG_FULL is not set
+CONFIG_TCP_CONG_ADVANCED=y
 CONFIG_TCP_CONG_BBR=y
 CONFIG_DEFAULT_BBR=y
 CONFIG_DEFAULT_TCP_CONG="bbr"

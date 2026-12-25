@@ -49,9 +49,11 @@ jobs:
           sudo apt-get update
           # Note: Do NOT install libbpf-dev so host /usr/include/bpf does not shadow
           # the kernel's in-tree tools/lib/bpf headers when building resolve_btfids.
+          # Also do NOT install apt dwarves (pahole 1.25 hits the 4096 per-CPU variable limit);
+          # we build pahole v1.27 from source below.
           sudo apt-get install -y --no-install-recommends \
-            bc bison build-essential ccache cpio curl dwarves flex git \
-            libelf-dev libssl-dev lld llvm pkg-config python3 rsync unzip zip zlib1g-dev
+            bc bison build-essential ccache cmake cpio curl flex git \
+            libdw-dev libelf-dev libssl-dev lld llvm pkg-config python3 rsync unzip zip zlib1g-dev
 
       - name: Cache AOSP Clang (${{ env.CLANG_VERSION }})
         id: cache-clang
@@ -68,12 +70,30 @@ jobs:
             "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-${{ env.CLANG_VERSION }}.tar.gz" \
             | tar -xz -C "${{ github.workspace }}/toolchain/clang-${{ env.CLANG_VERSION }}"
 
+      - name: Cache pahole (v1.27)
+        id: cache-pahole
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/toolchain/pahole
+          key: pahole-${{ runner.os }}-v1.27
+
+      - name: Build pahole (v1.27)
+        if: steps.cache-pahole.outputs.cache-hit != 'true'
+        run: |
+          rm -rf /tmp/dwarves
+          git clone --depth=1 --branch v1.27 --recurse-submodules https://github.com/acmel/dwarves.git /tmp/dwarves
+          cmake -S /tmp/dwarves -B /tmp/dwarves/build -D__LIB=lib -DCMAKE_INSTALL_PREFIX="${{ github.workspace }}/toolchain/pahole"
+          cmake --build /tmp/dwarves/build -j"$(nproc)"
+          cmake --install /tmp/dwarves/build
+
       - name: Clone upstream Xiaomi 17 Ultra (nezha) kernel
         run: |
-          git clone --depth=1 --branch "${{ env.UPSTREAM_REF }}" \
-            "https://github.com/${{ env.UPSTREAM_REPO }}.git" \
-            "${{ github.workspace }}/kernel"
+          mkdir -p "${{ github.workspace }}/kernel"
           cd "${{ github.workspace }}/kernel"
+          git init
+          git remote add origin "https://github.com/${{ env.UPSTREAM_REPO }}.git"
+          git fetch --depth=1 origin "${{ env.UPSTREAM_REF }}"
+          git checkout FETCH_HEAD
           echo "UPSTREAM_SHA=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
           echo "KERNEL_VERSION=$(make -s kernelversion)" >> "$GITHUB_ENV"
           git log -n 1 --oneline
@@ -128,6 +148,8 @@ jobs:
           require_cfg 'CONFIG_ANDROID_VENDOR_HOOKS=y'
           forbid_cfg  'CONFIG_MODULE_SIG_FORCE=y'
           forbid_cfg  'CONFIG_LOCALVERSION_AUTO=y'
+          forbid_cfg  'CONFIG_TRIM_UNUSED_KSYMS=y'
+          require_cfg 'CONFIG_DEBUG_INFO_BTF=y'
 
           echo "=== 2. Clean Rootless Guarantee ==="
           forbid_cfg  'CONFIG_KSU=y'
@@ -148,6 +170,7 @@ jobs:
 
           echo "=== 5. Zero-KMI-Risk Optimizations ==="
           require_cfg 'CONFIG_LTO_CLANG_THIN=y'
+          forbid_cfg  'CONFIG_LTO_CLANG_FULL=y'
           require_cfg 'CONFIG_TCP_CONG_BBR=y'
           require_cfg 'CONFIG_DEFAULT_BBR=y'
           require_cfg 'CONFIG_DEFAULT_TCP_CONG="bbr"'
@@ -165,7 +188,9 @@ jobs:
 
       - name: Build GKI kernel Image (LLVM/Clang)
         run: |
-          export PATH="${{ github.workspace }}/toolchain/clang-${{ env.CLANG_VERSION }}/bin:$PATH"
+          export PATH="${{ github.workspace }}/toolchain/pahole/bin:${{ github.workspace }}/toolchain/clang-${{ env.CLANG_VERSION }}/bin:$PATH"
+          export LD_LIBRARY_PATH="${{ github.workspace }}/toolchain/pahole/lib:${LD_LIBRARY_PATH:-}"
+          pahole --version
           cd "${{ github.workspace }}/kernel"
           make -j"$(nproc)" \
             O=out \
