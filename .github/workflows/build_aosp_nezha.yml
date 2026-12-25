@@ -106,7 +106,9 @@ jobs:
 
       - name: Generate merged .config (gki_defconfig + nezha_aosp.fragment)
         run: |
-          export PATH="${{ github.workspace }}/toolchain/clang-${{ env.CLANG_VERSION }}/bin:$PATH"
+          export PATH="${{ github.workspace }}/toolchain/pahole/bin:${{ github.workspace }}/toolchain/clang-${{ env.CLANG_VERSION }}/bin:$PATH"
+          export LD_LIBRARY_PATH="${{ github.workspace }}/toolchain/pahole/lib:${LD_LIBRARY_PATH:-}"
+          pahole --version
           cd "${{ github.workspace }}/kernel"
           mkdir -p out
           ARCH=arm64 LLVM=1 LLVM_IAS=1 scripts/kconfig/merge_config.sh -m -O out \
