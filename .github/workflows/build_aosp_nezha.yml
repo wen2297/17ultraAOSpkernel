@@ -23,7 +23,7 @@ on:
       - '.github/workflows/build_aosp_nezha.yml'
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   UPSTREAM_REPO: ${{ github.event.inputs.upstream_repo || 'JohnTheFarm3r/android_kernel_xiaomi_nezha' }}
@@ -242,3 +242,15 @@ jobs:
             ${{ github.workspace }}/${{ env.ZIP_NAME }}.sha256
             ${{ github.workspace }}/kernel/out/.config
           retention-days: 30
+
+      - name: Publish GitHub Release
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: nezha-aosp-${{ env.KERNEL_VERSION }}-${{ env.UPSTREAM_SHA }}-${{ github.run_number }}
+          name: Xiaomi 17 Ultra (nezha) AOSP Clean Rootless GKI ${{ env.KERNEL_VERSION }} (#${{ github.run_number }})
+          files: |
+            ${{ github.workspace }}/${{ env.ZIP_NAME }}
+            ${{ github.workspace }}/${{ env.ZIP_NAME }}.sha256
+            ${{ github.workspace }}/kernel/out/.config
+          generate_release_notes: true
