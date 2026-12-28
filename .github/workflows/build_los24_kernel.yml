@@ -219,11 +219,9 @@ jobs:
           chmod +x ak3_work/tools/*
 
           cat > ak3_work/anykernel.sh << 'EOF'
-          ### AnyKernel3 Ramdisk Mod Script
+          ## AnyKernel3 Ramdisk Mod Script
           ## osm0sis @ xda-developers
-          ## Xiaomi 17 Ultra (nezha / SM8850) - LineageOS 24 Clean Rootless GKI
 
-          ### AnyKernel setup
           properties() { '
           kernel.string=Xiaomi 17 Ultra (nezha) LOS24 Clean Rootless GKI (CAKE + BBR)
           do.devicecheck=1
@@ -232,22 +230,24 @@ jobs:
           do.cleanup=1
           do.cleanuponabort=0
           device.name1=nezha
+          device.name2=nezha_global
           supported.versions=
           supported.patchlevels=
           supported.vendorpatchlevels=
-          '; } # end properties
+          '; }
 
-          ### AnyKernel install
-          block=/dev/block/bootdevice/by-name/boot;
-          is_slot_device=1;
-          ramdisk_compression=auto;
-          patch_vbmeta_flag=auto;
+          ## boot shell variables
+          BLOCK=boot;
+          IS_SLOT_DEVICE=1;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
 
+          ## import functions/variables and setup patching - see for reference (DO NOT REMOVE)
           . tools/ak3-core.sh;
 
+          ## boot install (GKI 2.0 kernel-only boot partition; ramdisk is in init_boot)
           split_boot;
           flash_boot;
-          ## end boot install
           EOF
           chmod +x ak3_work/anykernel.sh
 
@@ -255,15 +255,17 @@ jobs:
           readelf -h ak3_work/tools/busybox | grep -q 'ELF64'
           readelf -h ak3_work/tools/magiskboot | grep -q 'ELF64'
 
-          # Verify key anykernel.sh settings
+          # Verify key anykernel.sh settings (GKI 2.0 uppercase boot shell variables)
+          grep -qx 'BLOCK=boot;' ak3_work/anykernel.sh
+          grep -qx 'IS_SLOT_DEVICE=1;' ak3_work/anykernel.sh
+          grep -qx 'RAMDISK_COMPRESSION=auto;' ak3_work/anykernel.sh
+          grep -qx 'PATCH_VBMETA_FLAG=auto;' ak3_work/anykernel.sh
+          grep -qx 'split_boot;' ak3_work/anykernel.sh
+          grep -qx 'flash_boot;' ak3_work/anykernel.sh
           grep -q 'device.name1=nezha' ak3_work/anykernel.sh
           grep -q 'do.modules=0' ak3_work/anykernel.sh
           grep -q 'do.systemless=0' ak3_work/anykernel.sh
           grep -q 'do.cleanup=1' ak3_work/anykernel.sh
-          grep -q 'block=/dev/block/bootdevice/by-name/boot' ak3_work/anykernel.sh
-          grep -q 'is_slot_device=1' ak3_work/anykernel.sh
-          grep -q 'ramdisk_compression=auto' ak3_work/anykernel.sh
-          grep -q 'patch_vbmeta_flag=auto' ak3_work/anykernel.sh
 
           cp "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image" ak3_work/Image
           ZIP_NAME="Nezha-LOS24-GKI-${{ env.KERNEL_VER }}-Clean-AK3-${{ env.BUILD_DATE }}-${{ env.UPSTREAM_SHA }}.zip"
