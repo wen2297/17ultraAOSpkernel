@@ -1,0 +1,121 @@
+name: Build LOS 24 Framework Patch KSU Module
+
+on:
+  workflow_dispatch:
+    inputs:
+      framework_jar_url:
+        description: "Direct download URL for framework.jar (optional; leave blank to use GitHub Release)"
+        required: false
+        type: string
+        default: ""
+      services_jar_url:
+        description: "Direct download URL for services.jar (optional; leave blank to use GitHub Release)"
+        required: false
+        type: string
+        default: ""
+      input_release_tag:
+        description: "GitHub Release tag containing framework.jar and services.jar (used when URLs are blank)"
+        required: false
+        type: string
+        default: "los24-framework-input"
+      module_version:
+        description: "KernelSU module version string"
+        required: false
+        type: string
+        default: "v1.0"
+
+permissions:
+  contents: read
+
+jobs:
+  patch-and-package:
+    name: Patch framework.jar & services.jar and build KSU module
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Download and verify baksmali/smali 3.0.9
+        run: |
+          set -euo pipefail
+          curl -fSL -o baksmali.jar https://github.com/baksmali/smali/releases/download/3.0.9/baksmali-3.0.9-fat-release.jar
+          curl -fSL -o smali.jar https://github.com/baksmali/smali/releases/download/3.0.9/smali-3.0.9-fat-release.jar
+          unzip -tq baksmali.jar
+          unzip -tq smali.jar
+
+      - name: Download and verify input framework.jar and services.jar
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FW_URL: ${{ inputs.framework_jar_url }}
+          SVC_URL: ${{ inputs.services_jar_url }}
+          RELEASE_TAG: ${{ inputs.input_release_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p input out
+          if [ -n "$FW_URL" ]; then
+            echo "Downloading framework.jar from URL..."
+            curl -fSL -o input/framework.jar "$FW_URL"
+          else
+            echo "Downloading framework.jar from release tag: $RELEASE_TAG"
+            gh release download "$RELEASE_TAG" -R "${{ github.repository }}" -p "framework.jar" -D input --clobber
+          fi
+          if [ -n "$SVC_URL" ]; then
+            echo "Downloading services.jar from URL..."
+            curl -fSL -o input/services.jar "$SVC_URL"
+          else
+            echo "Downloading services.jar from release tag: $RELEASE_TAG"
+            gh release download "$RELEASE_TAG" -R "${{ github.repository }}" -p "services.jar" -D input --clobber
+          fi
+          for j in input/framework.jar input/services.jar; do
+            unzip -tq "$j"
+            unzip -l "$j" | grep -q 'classes\.dex$' || { echo "::error::$j does not contain classes.dex"; exit 1; }
+          done
+          ls -lh input/
+
+      - name: Patch framework.jar and services.jar
+        run: |
+          set -euo pipefail
+          python3 los24/patcher/patch_los24_framework.py \
+            --framework input/framework.jar \
+            --services input/services.jar \
+            --baksmali baksmali.jar \
+            --smali smali.jar \
+            --out-dir out \
+            --api 35
+          {
+            echo "## LOS 24 Framework & Services Patch Report"
+            echo '```json'
+            cat out/patch_report.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build and verify KSU module ZIP
+        env:
+          MOD_VER: ${{ inputs.module_version }}
+        run: |
+          set -euo pipefail
+          BUILD_DATE="$(date +%Y%m%d)"
+          ZIP_NAME="LOS24_FrameworkPatch_KSU_${MOD_VER}_${BUILD_DATE}.zip"
+          echo "MODULE_ZIP=$ZIP_NAME" >> "$GITHUB_ENV"
+          bash los24/patcher/build_ksu_module.sh \
+            --framework out/framework.jar \
+            --services out/services.jar \
+            --version "$MOD_VER" \
+            --output "$ZIP_NAME"
+          unzip -tq "$ZIP_NAME"
+          ls -lh "$ZIP_NAME"
+
+      - name: Upload KSU module and patch report
+        uses: actions/upload-artifact@v4
+        with:
+          name: LOS24-FrameworkPatch-KSU-${{ inputs.module_version }}
+          path: |
+            ${{ env.MODULE_ZIP }}
+            out/patch_report.json
