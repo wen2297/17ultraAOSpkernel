@@ -28,7 +28,7 @@ from typing import Callable
 
 DEX_MAX_METHOD_IDS = 65535
 PHOTOS_SPOOF_MIN_FREE_SLOTS = 500
-DEX_MAGIC_039 = b"dex\n039\x00"
+ALLOWED_DEX_MAGICS = (b"dex\n039\x00", b"dex\n040\x00", b"dex\n041\x00")
 DEX_SORT_RE = re.compile(r"^classes(\d*)\.dex$")
 
 PHOTOS_SPOOF_SMALI = """\
@@ -857,9 +857,9 @@ def process_jar(
                 sys.exit(1)
             data = zf.read(info.filename)
             magic = data[:8]
-            if magic != DEX_MAGIC_039:
+            if magic not in ALLOWED_DEX_MAGICS:
                 print(
-                    f"ERROR: {output_jar}:{info.filename} magic={magic!r}, expected {DEX_MAGIC_039!r}",
+                    f"ERROR: {output_jar}:{info.filename} magic={magic!r}, allowed={ALLOWED_DEX_MAGICS!r}",
                     file=sys.stderr,
                 )
                 sys.exit(1)
@@ -871,6 +871,7 @@ def process_jar(
                 )
                 sys.exit(1)
             before = orig_dex_stats[info.filename]
+            magic_ver = magic[4:7].decode("latin1")
             dex_report[info.filename] = {
                 "size_before": before["size_before"],
                 "size_after": len(data),
@@ -881,7 +882,7 @@ def process_jar(
             }
             print(
                 f"  [OK] {info.filename}: size {before['size_before']} -> {len(data)}, "
-                f"method_ids {before['method_ids_before']} -> {method_ids_after}, stored=True, magic=039"
+                f"method_ids {before['method_ids_before']} -> {method_ids_after}, stored=True, magic={magic_ver}"
             )
 
     methods_report = []

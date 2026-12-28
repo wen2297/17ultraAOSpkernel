@@ -71,7 +71,7 @@ name=LOS 24 Framework & Services Patch (nezha)
 version=${VERSION}
 versionCode=${VERSION_CODE}
 author=wen2297
-description=Zero-LSPosed LOS 24 patch: Core Patch, Allow Screenshots, Google Photos Pixel XL Spoof, Freeform Multi-Window Unlock.
+description=Zero-LSPosed LOS 24 patch: Core Patch, Allow Screenshots, Google Photos Pixel XL Spoof, Freeform Multi-Window Unlock, Taiwan 4G/Gaming Network Tuning.
 EOF
 
 cat > "$MOD_DIR/META-INF/com/google/android/update-binary" <<'EOF'
@@ -171,7 +171,50 @@ if [ ! -f "$MODDIR/.cache_cleared" ]; then
 fi
 EOF
 
-chmod 0755 "$MOD_DIR/META-INF/com/google/android/update-binary" "$MOD_DIR/post-fs-data.sh"
+cat > "$MOD_DIR/service.sh" <<'EOF'
+#!/system/bin/sh
+# One-shot Taiwan 4G + low-latency network tuning (exits immediately after applying).
+
+apply_sysctl() {
+  PATH_NODE="/proc/sys/$(echo "$1" | tr '.' '/')"
+  VAL="$2"
+  if [ -f "$PATH_NODE" ]; then
+    printf '%s\n' "$VAL" > "$PATH_NODE" 2>/dev/null || true
+  fi
+}
+
+# Wait for sys.boot_completed=1 (up to 60 seconds).
+WAIT=0
+while [ "$(getprop sys.boot_completed 2>/dev/null)" != "1" ] && [ "$WAIT" -lt 60 ]; do
+  sleep 1
+  WAIT=$((WAIT + 1))
+done
+
+# Queue discipline & TCP congestion control (if supported by kernel).
+if [ -f /proc/sys/net/core/default_qdisc ]; then
+  printf 'cake\n' > /proc/sys/net/core/default_qdisc 2>/dev/null || true
+fi
+if [ -f /proc/sys/net/ipv4/tcp_available_congestion_control ] && \
+   grep -qw 'bbr' /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
+  apply_sysctl net.ipv4.tcp_congestion_control bbr
+fi
+
+# Taiwan 4G CGNAT keepalive (prevents idle disconnects).
+apply_sysctl net.ipv4.tcp_keepalive_time 60
+apply_sysctl net.ipv4.tcp_keepalive_intvl 10
+apply_sysctl net.ipv4.tcp_keepalive_probes 6
+
+# Mobile MTU probing, passive ECN, Fast Open, and low-latency tuning.
+apply_sysctl net.ipv4.tcp_mtu_probing 1
+apply_sysctl net.ipv4.tcp_ecn 2
+apply_sysctl net.ipv4.tcp_fastopen 3
+apply_sysctl net.ipv4.tcp_notsent_lowat 16384
+apply_sysctl net.ipv4.tcp_slow_start_after_idle 0
+
+exit 0
+EOF
+
+chmod 0755 "$MOD_DIR/META-INF/com/google/android/update-binary" "$MOD_DIR/post-fs-data.sh" "$MOD_DIR/service.sh"
 chmod 0644 "$MOD_DIR/customize.sh" "$MOD_DIR/module.prop" "$MOD_DIR/META-INF/com/google/android/updater-script"
 
 mkdir -p "$(dirname "$OUTPUT")"
