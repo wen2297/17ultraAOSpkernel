@@ -1,0 +1,301 @@
+name: Build Xiaomi 17 Ultra (nezha) LineageOS 24 Clean GKI Kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_repo:
+        description: 'Upstream kernel repository URL'
+        required: true
+        default: 'https://github.com/JohnTheFarm3r/android_kernel_xiaomi_nezha.git'
+      upstream_branch:
+        description: 'Upstream branch, tag, or ref'
+        required: true
+        default: 'main'
+      localversion:
+        description: 'Suffix after 6.12.92 from `adb shell uname -r` on LOS 24 (matches vendor_dlkm vermagic)'
+        required: true
+        default: '-android16-6'
+      release_tag:
+        description: 'GitHub Release tag name'
+        required: true
+        default: 'los24-latest'
+      publish_release:
+        description: 'Publish AnyKernel3 zip to GitHub Releases'
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-los24-kernel:
+    name: Build Clean Rootless LOS 24 GKI Image (CAKE + BBR)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Free disk space
+        run: |
+          df -h
+          sudo rm -rf \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /usr/local/share/boost \
+            "$AGENT_TOOLSDIRECTORY/CodeQL"
+          df -h
+
+      - name: Install build dependencies (without host libbpf-dev or apt dwarves)
+        run: |
+          sudo apt-get update
+          # Do NOT install libbpf-dev (avoids shadowing in-tree tools/lib/bpf headers).
+          # Do NOT install apt dwarves (pahole 1.25 hits the 4096 per-CPU variable limit for BTF).
+          sudo apt-get install -y --no-install-recommends \
+            bc bison cmake flex libssl-dev libdw-dev libelf-dev python3 \
+            build-essential zip unzip cpio zstd curl git ca-certificates
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Clone upstream Xiaomi 17 Ultra (nezha) kernel
+        run: |
+          git clone --depth=1 -b "${{ inputs.upstream_branch }}" "${{ inputs.upstream_repo }}" kernel_src
+          UPSTREAM_SHA="$(git -C kernel_src rev-parse --short HEAD)"
+          KVER_MAJOR="$(awk -F= '/^VERSION[[:space:]]*=/{gsub(/[[:space:]]/,"",$2); print $2; exit}' kernel_src/Makefile)"
+          KVER_PATCH="$(awk -F= '/^PATCHLEVEL[[:space:]]*=/{gsub(/[[:space:]]/,"",$2); print $2; exit}' kernel_src/Makefile)"
+          KVER_SUB="$(awk -F= '/^SUBLEVEL[[:space:]]*=/{gsub(/[[:space:]]/,"",$2); print $2; exit}' kernel_src/Makefile)"
+          KERNEL_VER="${KVER_MAJOR}.${KVER_PATCH}.${KVER_SUB}"
+          CLANG_VERSION="$(awk -F= '/^CLANG_VERSION=/{gsub(/[[:space:]]/,"",$2); print $2; exit}' kernel_src/build.config.constants 2>/dev/null || true)"
+          if [ -z "$CLANG_VERSION" ]; then
+            CLANG_VERSION="r536225"
+          fi
+          BUILD_DATE="$(date -u +%Y%m%d)"
+          {
+            echo "UPSTREAM_SHA=${UPSTREAM_SHA}"
+            echo "KERNEL_VER=${KERNEL_VER}"
+            echo "CLANG_VERSION=${CLANG_VERSION}"
+            echo "BUILD_DATE=${BUILD_DATE}"
+          } >> "$GITHUB_ENV"
+          echo "Upstream: ${UPSTREAM_SHA}, Kernel: ${KERNEL_VER}, Clang: ${CLANG_VERSION}, Date: ${BUILD_DATE}"
+
+      - name: Cache AOSP Clang toolchain
+        id: cache-clang
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/toolchain/clang
+          key: aosp-clang-${{ runner.os }}-${{ env.CLANG_VERSION }}
+
+      - name: Download AOSP Clang toolchain
+        if: steps.cache-clang.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "${{ github.workspace }}/toolchain/clang"
+          curl -fsSL \
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-${{ env.CLANG_VERSION }}.tar.gz" \
+            | tar -xz -C "${{ github.workspace }}/toolchain/clang"
+
+      - name: Configure Clang environment and verify versions
+        run: |
+          echo "${{ github.workspace }}/toolchain/clang/bin" >> "$GITHUB_PATH"
+          "${{ github.workspace }}/toolchain/clang/bin/clang" --version
+          "${{ github.workspace }}/toolchain/clang/bin/ld.lld" --version
+
+      - name: Cache pahole (v1.27)
+        id: cache-pahole
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/toolchain/pahole
+          key: pahole-${{ runner.os }}-v1.27
+
+      - name: Build pahole (v1.27)
+        if: steps.cache-pahole.outputs.cache-hit != 'true'
+        run: |
+          rm -rf /tmp/dwarves
+          git clone --depth=1 --branch v1.27 --recurse-submodules https://github.com/acmel/dwarves.git /tmp/dwarves
+          cmake -S /tmp/dwarves -B /tmp/dwarves/build -D__LIB=lib -DCMAKE_INSTALL_PREFIX="${{ github.workspace }}/toolchain/pahole"
+          cmake --build /tmp/dwarves/build -j"$(nproc)"
+          cmake --install /tmp/dwarves/build
+
+      - name: Configure pahole environment
+        run: |
+          echo "${{ github.workspace }}/toolchain/pahole/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=${{ github.workspace }}/toolchain/pahole/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          "${{ github.workspace }}/toolchain/pahole/bin/pahole" --version
+
+      - name: Prevent -dirty suffix and apply idempotent LOS 24 tweaks
+        run: |
+          touch kernel_src/.scmversion
+          python3 los24/patches/apply_los24_tweaks.py kernel_src
+
+      - name: Merge Kconfig fragment and run olddefconfig
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          ARCH=arm64 LLVM=1 LLVM_IAS=1 kernel_src/scripts/kconfig/merge_config.sh \
+            -m -O "$GITHUB_WORKSPACE/out" \
+            kernel_src/arch/arm64/configs/gki_defconfig \
+            los24/nezha_los24.fragment
+          make -C kernel_src O="$GITHUB_WORKSPACE/out" ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+
+      - name: Verify final out/.config
+        run: |
+          CONFIG="$GITHUB_WORKSPACE/out/.config"
+          FAIL=0
+
+          require_cfg() {
+            local pattern="$1"
+            if ! grep -qx "$pattern" "$CONFIG"; then
+              echo "::error::Missing required config: $pattern"
+              FAIL=1
+            else
+              echo "[OK] $pattern"
+            fi
+          }
+
+          forbid_cfg() {
+            local pattern="$1"
+            if grep -qx "$pattern" "$CONFIG"; then
+              echo "::error::Forbidden config detected: $pattern"
+              FAIL=1
+            else
+              echo "[OK] Absent: $pattern"
+            fi
+          }
+
+          require_cfg 'CONFIG_NET_SCH_CAKE=y'
+          require_cfg 'CONFIG_TCP_CONG_BBR=y'
+          require_cfg 'CONFIG_DEFAULT_BBR=y'
+          require_cfg 'CONFIG_DEFAULT_TCP_CONG="bbr"'
+          require_cfg 'CONFIG_LRU_GEN_ENABLED=y'
+          forbid_cfg  'CONFIG_KSU=y'
+          forbid_cfg  'CONFIG_KSU_SUSFS=y'
+          forbid_cfg  'CONFIG_LOCALVERSION_AUTO=y'
+
+          if [ "$FAIL" -ne 0 ]; then
+            echo "::error::Config verification failed! Aborting build."
+            exit 1
+          fi
+          echo "All out/.config checks passed!"
+
+      - name: Build clean GKI Image (LLVM/Clang)
+        run: |
+          make -j"$(nproc)" \
+            -C kernel_src \
+            O="$GITHUB_WORKSPACE/out" \
+            ARCH=arm64 \
+            LLVM=1 \
+            LLVM_IAS=1 \
+            LOCALVERSION="${{ inputs.localversion }}" \
+            Image
+          IMAGE_PATH="$GITHUB_WORKSPACE/out/arch/arm64/boot/Image"
+          test -f "$IMAGE_PATH"
+          IMAGE_SIZE="$(stat -c%s "$IMAGE_PATH")"
+          echo "Image size: ${IMAGE_SIZE} bytes"
+          if [ "$IMAGE_SIZE" -le 10485760 ]; then
+            echo "::error::Image is unexpectedly small (${IMAGE_SIZE} bytes <= 10MB)."
+            exit 1
+          fi
+          LINUX_VER_STR="$(strings "$IMAGE_PATH" | grep -m1 'Linux version' || true)"
+          echo "Built kernel banner: ${LINUX_VER_STR}"
+          echo "LINUX_VER_STR=${LINUX_VER_STR}" >> "$GITHUB_ENV"
+
+      - name: Package AnyKernel3 zip (boot partition only, arm64-tools)
+        run: |
+          rm -rf ak3_work /tmp/ak3-arm64-tools
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3_work
+          rm -rf ak3_work/.git
+          git clone --depth=1 --branch arm64-tools https://github.com/osm0sis/AnyKernel3.git /tmp/ak3-arm64-tools
+          # osm0sis/AnyKernel3 arm64-tools stores ELF64 binaries at branch root
+          find /tmp/ak3-arm64-tools -maxdepth 1 -type f -exec cp -af {} ak3_work/tools/ \;
+          chmod +x ak3_work/tools/*
+
+          cat > ak3_work/anykernel.sh << 'EOF'
+          ### AnyKernel3 Ramdisk Mod Script
+          ## osm0sis @ xda-developers
+          ## Xiaomi 17 Ultra (nezha / SM8850) - LineageOS 24 Clean Rootless GKI
+
+          ### AnyKernel setup
+          properties() { '
+          kernel.string=Xiaomi 17 Ultra (nezha) LOS24 Clean Rootless GKI (CAKE + BBR)
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=0
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=nezha
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; } # end properties
+
+          ### AnyKernel install
+          block=/dev/block/bootdevice/by-name/boot;
+          is_slot_device=1;
+          ramdisk_compression=auto;
+          patch_vbmeta_flag=auto;
+
+          . tools/ak3-core.sh;
+
+          split_boot;
+          flash_boot;
+          ## end boot install
+          EOF
+          chmod +x ak3_work/anykernel.sh
+
+          # Verify pure 64-bit AnyKernel3 tools for SM8850
+          readelf -h ak3_work/tools/busybox | grep -q 'ELF64'
+          readelf -h ak3_work/tools/magiskboot | grep -q 'ELF64'
+
+          # Verify key anykernel.sh settings
+          grep -q 'device.name1=nezha' ak3_work/anykernel.sh
+          grep -q 'do.modules=0' ak3_work/anykernel.sh
+          grep -q 'do.systemless=0' ak3_work/anykernel.sh
+          grep -q 'do.cleanup=1' ak3_work/anykernel.sh
+          grep -q 'block=/dev/block/bootdevice/by-name/boot' ak3_work/anykernel.sh
+          grep -q 'is_slot_device=1' ak3_work/anykernel.sh
+          grep -q 'ramdisk_compression=auto' ak3_work/anykernel.sh
+          grep -q 'patch_vbmeta_flag=auto' ak3_work/anykernel.sh
+
+          cp "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image" ak3_work/Image
+          ZIP_NAME="Nezha-LOS24-GKI-${{ env.KERNEL_VER }}-Clean-AK3-${{ env.BUILD_DATE }}-${{ env.UPSTREAM_SHA }}.zip"
+          (cd ak3_work && zip -r9 "$GITHUB_WORKSPACE/${ZIP_NAME}" . -x '.git*' 'README.md' '*placeholder')
+          sha256sum "$GITHUB_WORKSPACE/${ZIP_NAME}" > "$GITHUB_WORKSPACE/${ZIP_NAME}.sha256"
+          echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
+
+      - name: Upload AnyKernel3 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nezha-LOS24-GKI-${{ env.KERNEL_VER }}-Clean-${{ env.BUILD_DATE }}-${{ env.UPSTREAM_SHA }}
+          path: |
+            ${{ github.workspace }}/${{ env.ZIP_NAME }}
+            ${{ github.workspace }}/${{ env.ZIP_NAME }}.sha256
+            ${{ github.workspace }}/out/.config
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.publish_release }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          name: Xiaomi 17 Ultra (nezha) LOS 24 Clean GKI ${{ env.KERNEL_VER }} (${{ env.BUILD_DATE }}-${{ env.UPSTREAM_SHA }})
+          body: |
+            ### Build Info
+            - **Upstream**: `${{ inputs.upstream_repo }}` (`${{ inputs.upstream_branch }}` @ `${{ env.UPSTREAM_SHA }}`)
+            - **Kernel Version**: `${{ env.KERNEL_VER }}`
+            - **Linux Banner**: `${{ env.LINUX_VER_STR }}`
+            - **Localversion**: `${{ inputs.localversion }}`
+            - **Toolchain**: AOSP Clang `${{ env.CLANG_VERSION }}` + pahole `v1.27`
+
+            ### Clean GKI 2.0 (KMI 6) Tweaks
+            - Clean rootless build (`CONFIG_KSU` / `CONFIG_KSU_SUSFS` disabled)
+            - Default qdisc: **CAKE** (`CONFIG_NET_SCH_CAKE=y`, `default_qdisc_ops = &cake_qdisc_ops`)
+            - Default TCP congestion control: **BBR** (`CONFIG_TCP_CONG_BBR=y`, `CONFIG_DEFAULT_BBR=y`)
+            - Preserved **MGLRU** (`CONFIG_LRU_GEN_ENABLED=y`) & **uclamp** (`CONFIG_UCLAMP_TASK=y`)
+            - Zero public struct modifications (100% KMI 6 ABI compatible with LOS 24 `vendor_dlkm` / `system_dlkm`)
+
+            ### Flashing & Rollback
+            - Flash `${{ env.ZIP_NAME }}` via **Horizon Kernel Flasher** (targets `boot` partition only, `arm64-tools` ELF64).
+            - Before flashing, **back up your stock/current `boot.img`** so you can roll back immediately via `fastboot flash boot boot.img` if needed.
+          files: |
+            ${{ github.workspace }}/${{ env.ZIP_NAME }}
+            ${{ github.workspace }}/${{ env.ZIP_NAME }}.sha256
+            ${{ github.workspace }}/out/.config

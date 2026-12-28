@@ -1,0 +1,25 @@
+# Nezha LineageOS 24 Clean GKI 2.0 (6.12.92 / KMI 6) Tweaks
+# 1. 補上原版 gki_defconfig 缺少的 CAKE 佇列排程器
+CONFIG_NET_SCHED=y
+CONFIG_NET_SCH_CAKE=y
+CONFIG_NET_SCH_FQ=y
+CONFIG_NET_SCH_FQ_CODEL=y
+
+# 2. 啟用並設 BBR 為預設 TCP 壅塞控制（免 Root 開機直接生效）
+CONFIG_TCP_CONG_ADVANCED=y
+CONFIG_TCP_CONG_BBR=y
+CONFIG_DEFAULT_BBR=y
+CONFIG_DEFAULT_TCP_CONG="bbr"
+
+# 3. 保留 MGLRU 與 uclamp（原樹已啟用，顯式鎖定避免回歸）
+CONFIG_LRU_GEN=y
+CONFIG_LRU_GEN_ENABLED=y
+CONFIG_UCLAMP_TASK=y
+CONFIG_UCLAMP_TASK_GROUP=y
+
+# 4. 禁止自動附加 -dirty，確保 vermagic 與 LOS 24 原廠 vendor_dlkm 匹配
+# CONFIG_LOCALVERSION_AUTO is not set
+
+# 5. 明確停用任何 KSU / SUSFS（保持乾淨免 Root 內核）
+# CONFIG_KSU is not set
+# CONFIG_KSU_SUSFS is not set
