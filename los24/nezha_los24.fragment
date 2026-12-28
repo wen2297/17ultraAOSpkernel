@@ -36,3 +36,12 @@ CONFIG_UCLAMP_TASK_GROUP=y
 # 5. 維持乾淨免 Root（無 KSU / 無 SUSFS）
 # CONFIG_KSU is not set
 # CONFIG_KSU_SUSFS is not set
+
+# 6. Android 核心執行期相依項（修復 /dev/ashmem 缺失導致 system_server / camera 崩潰）
+CONFIG_STAGING=y
+CONFIG_ASHMEM=y
+CONFIG_ANDROID_WRAPFD=y
+CONFIG_MEMFD_CREATE=y
+CONFIG_SHMEM=y
+CONFIG_DMABUF_HEAPS=y
+CONFIG_SYNC_FILE=y
