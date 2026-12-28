@@ -132,26 +132,49 @@ jobs:
           export LD_LIBRARY_PATH="${NEW_LD_LIBRARY_PATH}"
           pahole --version
 
-      - name: Cache Rust toolchain and bindgen
+      - name: Cache AOSP Rust prebuilt and bindgen
+        id: cache-rust
         uses: actions/cache@v4
         with:
           path: |
-            ~/.rustup
+            ${{ github.workspace }}/toolchain/rust
             ~/.cargo/bin
-          key: rust-1.82.0-bindgen-0.69.5-${{ runner.os }}
+          key: aosp-rust-${{ runner.os }}-1.82.0-bindgen-0.69.5
 
-      - name: Setup Rust 1.82.0 and bindgen-cli (LLVM 19 for CONFIG_RUST + CONFIG_ASHMEM)
+      - name: Setup AOSP prebuilt Rust 1.82.0 and bindgen-cli (LLVM 19 for CONFIG_RUST + CONFIG_ASHMEM)
         run: |
           set -euo pipefail
-          export PATH="$HOME/.cargo/bin:$PATH"
-          if ! command -v rustup >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal
+          RUST_DIR="${{ github.workspace }}/toolchain/rust"
+          if [ ! -x "$RUST_DIR/bin/rustc" ]; then
+            mkdir -p "$RUST_DIR"
+            URL="https://android.googlesource.com/platform/prebuilts/rust/+archive/refs/heads/main/linux-x86/1.82.0.tar.gz"
+            HTTP_CODE="$(curl -sSL -o /tmp/aosp_rust.tar.gz -w '%{http_code}' "$URL" || true)"
+            if [ "$HTTP_CODE" != "200" ]; then
+              echo "::error::Failed to download AOSP Rust prebuilt (HTTP status: ${HTTP_CODE}) from $URL"
+              exit 1
+            fi
+            tar -xz -C "$RUST_DIR" -f /tmp/aosp_rust.tar.gz
           fi
+          export PATH="$RUST_DIR/bin:$HOME/.cargo/bin:$PATH"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          rustup toolchain install 1.82.0 --profile minimal --component rust-src
-          rustup default 1.82.0
-          if ! command -v bindgen >/dev/null 2>&1 || ! bindgen --version | grep -q '0\.69\.5'; then
-            cargo install --locked bindgen-cli --version 0.69.5
+          echo "$RUST_DIR/bin" >> "$GITHUB_PATH"   # added last => highest priority
+          if ! bindgen --version 2>/dev/null | grep -q '0\.69\.5'; then
+            if [ -x "$RUST_DIR/bin/bindgen" ] && "$RUST_DIR/bin/bindgen" --version | grep -q '0\.69\.5'; then
+              echo "Using bindgen from AOSP prebuilt"
+            else
+              # Temporary rustup, isolated, used ONLY for cargo install; never placed ahead of AOSP rustc
+              (
+                export RUSTUP_HOME=/tmp/rustup-tmp
+                export CARGO_HOME="$HOME/.cargo"
+                curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain stable --profile minimal
+                "$CARGO_HOME/bin/cargo" install --locked bindgen-cli --version 0.69.5
+              )
+            fi
+          fi
+          RUST_LIB_SRC="$RUST_DIR/lib/rustlib/src/rust/library"
+          if [ ! -d "$RUST_LIB_SRC" ]; then
+            echo "::error::RUST_LIB_SRC not found: $RUST_LIB_SRC"
+            exit 1
           fi
           LIBCLANG_DIR=""
           for d in "${{ github.workspace }}/toolchain/clang/lib" "${{ github.workspace }}/toolchain/clang/lib64"; do
@@ -164,21 +187,21 @@ jobs:
             [ -n "$F" ] || { echo "libclang.so not found"; exit 1; }
             LIBCLANG_DIR="$(dirname "$F")"
           fi
-          RUST_LIB_SRC="$(rustc --print sysroot)/lib/rustlib/src/rust/library"
           {
             echo "RUST_LIB_SRC=$RUST_LIB_SRC"
             echo "LIBCLANG_PATH=$LIBCLANG_DIR"
             echo "RUSTC_BOOTSTRAP=1"
           } >> "$GITHUB_ENV"
+          which rustc
           rustc --version --verbose
           bindgen --version
-          echo "LIBCLANG_PATH=$LIBCLANG_DIR"
           echo "RUST_LIB_SRC=$RUST_LIB_SRC"
+          echo "LIBCLANG_PATH=$LIBCLANG_DIR"
 
       - name: Verify Rust kernel toolchain (make rustavailable)
         run: |
           set -e
-          make -C kernel_src O="$GITHUB_WORKSPACE/out" ARCH=arm64 LLVM=1 LLVM_IAS=1 rustavailable
+          make -C kernel_src O="$GITHUB_WORKSPACE/out" ARCH=arm64 LLVM=1 LLVM_IAS=1 RUSTC="${{ github.workspace }}/toolchain/rust/bin/rustc" rustavailable
 
       - name: Prevent -dirty suffix and apply idempotent LOS 24 tweaks
         run: |
@@ -297,6 +320,8 @@ jobs:
             LLVM_IAS=1 \
             KBUILD_GENDWARFKSYMS_STABLE=1 \
             LOCALVERSION="$EFFECTIVE_LOCALVERSION" \
+            RUSTC="${{ github.workspace }}/toolchain/rust/bin/rustc" \
+            RUST_LIB_SRC="$RUST_LIB_SRC" \
             Image
           KERNEL_RELEASE="$(cat "$OUT_DIR/include/config/kernel.release")"
           EXPECTED_RELEASE="6.12.92${EFFECTIVE_LOCALVERSION}"
