@@ -112,15 +112,25 @@ jobs:
         run: |
           rm -rf /tmp/dwarves
           git clone --depth=1 --branch v1.27 --recurse-submodules https://github.com/acmel/dwarves.git /tmp/dwarves
-          cmake -S /tmp/dwarves -B /tmp/dwarves/build -D__LIB=lib -DCMAKE_INSTALL_PREFIX="${{ github.workspace }}/toolchain/pahole"
+          cmake -S /tmp/dwarves -B /tmp/dwarves/build -D__LIB=lib -DCMAKE_INSTALL_RPATH='$ORIGIN/../lib:$ORIGIN/../lib64' -DCMAKE_INSTALL_PREFIX="${{ github.workspace }}/toolchain/pahole"
           cmake --build /tmp/dwarves/build -j"$(nproc)"
           cmake --install /tmp/dwarves/build
 
       - name: Configure pahole environment
         run: |
-          echo "${{ github.workspace }}/toolchain/pahole/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=${{ github.workspace }}/toolchain/pahole/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-          "${{ github.workspace }}/toolchain/pahole/bin/pahole" --version
+          PAHOLE_DIR="$GITHUB_WORKSPACE/toolchain/pahole"
+          echo "${PAHOLE_DIR}/bin" >> "$GITHUB_PATH"
+          PAHOLE_LIB_PATHS=""
+          for d in "${PAHOLE_DIR}/lib" "${PAHOLE_DIR}/lib64" "${PAHOLE_DIR}/lib/x86_64-linux-gnu"; do
+            if [ -d "$d" ]; then
+              PAHOLE_LIB_PATHS="${PAHOLE_LIB_PATHS:+${PAHOLE_LIB_PATHS}:}${d}"
+            fi
+          done
+          NEW_LD_LIBRARY_PATH="${PAHOLE_LIB_PATHS}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+          echo "LD_LIBRARY_PATH=${NEW_LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+          export PATH="${PAHOLE_DIR}/bin:${PATH}"
+          export LD_LIBRARY_PATH="${NEW_LD_LIBRARY_PATH}"
+          pahole --version
 
       - name: Prevent -dirty suffix and apply idempotent LOS 24 tweaks
         run: |
