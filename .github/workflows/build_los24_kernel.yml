@@ -52,8 +52,8 @@ jobs:
           # Do NOT install libbpf-dev (avoids shadowing in-tree tools/lib/bpf headers).
           # Do NOT install apt dwarves (pahole 1.25 hits the 4096 per-CPU variable limit for BTF).
           sudo apt-get install -y --no-install-recommends \
-            bc bison cmake flex libssl-dev libdw-dev libelf-dev python3 \
-            build-essential zip unzip cpio zstd curl git ca-certificates
+            bc bison cmake flex libssl-dev libdw-dev libelf-dev lld llvm pkg-config python3 \
+            build-essential zip unzip cpio zstd curl git ca-certificates zlib1g-dev
 
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -171,14 +171,33 @@ jobs:
             fi
           }
 
+          require_cfg 'CONFIG_ARM64_4K_PAGES=y'
+          forbid_cfg  'CONFIG_ARM64_16K_PAGES=y'
+          forbid_cfg  'CONFIG_ARM64_64K_PAGES=y'
+          require_cfg 'CONFIG_MODULES=y'
+          require_cfg 'CONFIG_MODVERSIONS=y'
+          require_cfg 'CONFIG_ANDROID_VENDOR_HOOKS=y'
+          forbid_cfg  'CONFIG_MODULE_SIG_FORCE=y'
+          forbid_cfg  'CONFIG_TRIM_UNUSED_KSYMS=y'
+          forbid_cfg  'CONFIG_LOCALVERSION_AUTO=y'
+          require_cfg 'CONFIG_DEBUG_INFO_BTF=y'
+          require_cfg 'CONFIG_LTO_CLANG_THIN=y'
+          forbid_cfg  'CONFIG_LTO_CLANG_FULL=y'
           require_cfg 'CONFIG_NET_SCH_CAKE=y'
           require_cfg 'CONFIG_TCP_CONG_BBR=y'
           require_cfg 'CONFIG_DEFAULT_BBR=y'
           require_cfg 'CONFIG_DEFAULT_TCP_CONG="bbr"'
           require_cfg 'CONFIG_LRU_GEN_ENABLED=y'
+          forbid_cfg  'CONFIG_ZRAM=y'
+          forbid_cfg  'CONFIG_ZSMALLOC=y'
           forbid_cfg  'CONFIG_KSU=y'
           forbid_cfg  'CONFIG_KSU_SUSFS=y'
-          forbid_cfg  'CONFIG_LOCALVERSION_AUTO=y'
+
+          # Explicit safety guard against CONFIG_TRIM_UNUSED_KSYMS=y
+          if grep -q '^CONFIG_TRIM_UNUSED_KSYMS=y$' "$CONFIG"; then
+            echo "::error::CONFIG_TRIM_UNUSED_KSYMS=y must not be enabled!"
+            FAIL=1
+          fi
 
           if [ "$FAIL" -ne 0 ]; then
             echo "::error::Config verification failed! Aborting build."
@@ -299,7 +318,7 @@ jobs:
 
             ### Clean GKI 2.0 (KMI 6) Tweaks
             - Clean rootless build (`CONFIG_KSU` / `CONFIG_KSU_SUSFS` disabled)
-            - Default qdisc: **CAKE** (`CONFIG_NET_SCH_CAKE=y`, `default_qdisc_ops = &cake_qdisc_ops`)
+            - Default qdisc: **CAKE** (`CONFIG_NET_SCH_CAKE=y`, safe `late_initcall` calling `qdisc_set_default("cake")`)
             - Default TCP congestion control: **BBR** (`CONFIG_TCP_CONG_BBR=y`, `CONFIG_DEFAULT_BBR=y`)
             - Preserved **MGLRU** (`CONFIG_LRU_GEN_ENABLED=y`) & **uclamp** (`CONFIG_UCLAMP_TASK=y`)
             - Zero public struct modifications (100% KMI 6 ABI compatible with LOS 24 `vendor_dlkm` / `system_dlkm`)

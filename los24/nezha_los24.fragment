@@ -17,7 +17,8 @@ CONFIG_LRU_GEN_ENABLED=y
 CONFIG_UCLAMP_TASK=y
 CONFIG_UCLAMP_TASK_GROUP=y
 
-# 4. 禁止自動附加 -dirty，確保 vermagic 與 LOS 24 原廠 vendor_dlkm 匹配
+# 4. 保護 GKI KMI 6 導出符號並禁止自動附加 -dirty，確保 vermagic 與 LOS 24 原廠 vendor_dlkm 匹配
+# CONFIG_TRIM_UNUSED_KSYMS is not set
 # CONFIG_LOCALVERSION_AUTO is not set
 
 # 5. 明確停用任何 KSU / SUSFS（保持乾淨免 Root 內核）
