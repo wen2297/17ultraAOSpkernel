@@ -14,7 +14,7 @@ on:
       localversion:
         description: 'Suffix after 6.12.92 from `adb shell uname -r` on LOS 24 (matches vendor_dlkm vermagic)'
         required: true
-        default: '-android16-6'
+        default: "-android16-6-g7b4583c04045-4k"
       release_tag:
         description: 'GitHub Release tag name'
         required: true
