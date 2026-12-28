@@ -132,6 +132,54 @@ jobs:
           export LD_LIBRARY_PATH="${NEW_LD_LIBRARY_PATH}"
           pahole --version
 
+      - name: Cache Rust toolchain and bindgen
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.rustup
+            ~/.cargo/bin
+          key: rust-1.82.0-bindgen-0.69.5-${{ runner.os }}
+
+      - name: Setup Rust 1.82.0 and bindgen-cli (LLVM 19 for CONFIG_RUST + CONFIG_ASHMEM)
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustup toolchain install 1.82.0 --profile minimal --component rust-src
+          rustup default 1.82.0
+          if ! command -v bindgen >/dev/null 2>&1 || ! bindgen --version | grep -q '0\.69\.5'; then
+            cargo install --locked bindgen-cli --version 0.69.5
+          fi
+          LIBCLANG_DIR=""
+          for d in "${{ github.workspace }}/toolchain/clang/lib" "${{ github.workspace }}/toolchain/clang/lib64"; do
+            if [ -d "$d" ] && ls "$d"/libclang.so* >/dev/null 2>&1; then LIBCLANG_DIR="$d"; break; fi
+          done
+          if [ -z "$LIBCLANG_DIR" ]; then
+            sudo apt-get update -y
+            sudo apt-get install -y libclang-dev
+            F="$(ls /usr/lib/llvm-*/lib/libclang.so* /usr/lib/x86_64-linux-gnu/libclang*.so* 2>/dev/null | head -n1)"
+            [ -n "$F" ] || { echo "libclang.so not found"; exit 1; }
+            LIBCLANG_DIR="$(dirname "$F")"
+          fi
+          RUST_LIB_SRC="$(rustc --print sysroot)/lib/rustlib/src/rust/library"
+          {
+            echo "RUST_LIB_SRC=$RUST_LIB_SRC"
+            echo "LIBCLANG_PATH=$LIBCLANG_DIR"
+            echo "RUSTC_BOOTSTRAP=1"
+          } >> "$GITHUB_ENV"
+          rustc --version --verbose
+          bindgen --version
+          echo "LIBCLANG_PATH=$LIBCLANG_DIR"
+          echo "RUST_LIB_SRC=$RUST_LIB_SRC"
+
+      - name: Verify Rust kernel toolchain (make rustavailable)
+        run: |
+          set -e
+          make -C kernel_src O="$GITHUB_WORKSPACE/out" ARCH=arm64 LLVM=1 LLVM_IAS=1 rustavailable
+
       - name: Prevent -dirty suffix and apply idempotent LOS 24 tweaks
         run: |
           touch kernel_src/.scmversion
@@ -208,8 +256,9 @@ jobs:
           require_cfg 'CONFIG_DEFAULT_TCP_CONG="bbr"'
           require_cfg 'CONFIG_LRU_GEN_ENABLED=y'
           require_cfg 'CONFIG_STAGING=y'
-          # ASHMEM is Rust-only (depends on RUST) in this tree; Android 12+ uses memfd, so non-fatal
-          grep -q '^CONFIG_ASHMEM=y' "$OUT_DIR/.config" || echo "::warning::ASHMEM not enabled (needs CONFIG_RUST); using memfd"
+          require_cfg 'CONFIG_RUST=y'
+          require_cfg 'CONFIG_ASHMEM=y'
+          require_cfg 'CONFIG_ANDROID_WRAPFD=y'
           require_cfg 'CONFIG_MEMFD_CREATE=y'
           require_cfg 'CONFIG_SHMEM=y'
           require_cfg 'CONFIG_DMABUF_HEAPS=y'
