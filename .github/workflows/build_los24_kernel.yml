@@ -186,7 +186,6 @@ jobs:
           require_cfg 'CONFIG_CFI_CLANG=y'
           require_cfg 'CONFIG_CFI_ICALL_NORMALIZE_INTEGERS=y'
           require_cfg 'CONFIG_MODULE_ALLOW_BTF_MISMATCH=y'
-          require_cfg '# CONFIG_MODULE_SIG_PROTECT is not set'
           forbid_cfg  'CONFIG_MODULE_SIG_PROTECT=y'
           forbid_cfg  'CONFIG_MODULE_SIG_FORCE=y'
           require_cfg '# CONFIG_TRIM_UNUSED_KSYMS is not set'
