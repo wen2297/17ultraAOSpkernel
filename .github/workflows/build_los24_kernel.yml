@@ -176,6 +176,8 @@ jobs:
           forbid_cfg  'CONFIG_ARM64_64K_PAGES=y'
           require_cfg 'CONFIG_MODULES=y'
           require_cfg 'CONFIG_MODVERSIONS=y'
+          require_cfg 'CONFIG_GENDWARFKSYMS=y'
+          require_cfg 'CONFIG_EXTENDED_MODVERSIONS=y'
           require_cfg 'CONFIG_ANDROID_VENDOR_HOOKS=y'
           require_cfg 'CONFIG_LOCALVERSION=""'
           require_cfg 'CONFIG_LTO_NONE=y'
@@ -184,8 +186,10 @@ jobs:
           require_cfg 'CONFIG_CFI_CLANG=y'
           require_cfg 'CONFIG_CFI_ICALL_NORMALIZE_INTEGERS=y'
           require_cfg 'CONFIG_MODULE_ALLOW_BTF_MISMATCH=y'
+          require_cfg '# CONFIG_MODULE_SIG_PROTECT is not set'
           forbid_cfg  'CONFIG_MODULE_SIG_PROTECT=y'
           forbid_cfg  'CONFIG_MODULE_SIG_FORCE=y'
+          require_cfg '# CONFIG_TRIM_UNUSED_KSYMS is not set'
           forbid_cfg  'CONFIG_TRIM_UNUSED_KSYMS=y'
           forbid_cfg  'CONFIG_LOCALVERSION_AUTO=y'
           require_cfg 'CONFIG_DEBUG_INFO_BTF=y'
@@ -215,12 +219,14 @@ jobs:
         run: |
           OUT_DIR="$GITHUB_WORKSPACE/out"
           EFFECTIVE_LOCALVERSION="${{ inputs.localversion }}"
+          export KBUILD_GENDWARFKSYMS_STABLE=1
           make -j"$(nproc)" \
             -C kernel_src \
             O="$OUT_DIR" \
             ARCH=arm64 \
             LLVM=1 \
             LLVM_IAS=1 \
+            KBUILD_GENDWARFKSYMS_STABLE=1 \
             LOCALVERSION="$EFFECTIVE_LOCALVERSION" \
             Image
           KERNEL_RELEASE="$(cat "$OUT_DIR/include/config/kernel.release")"
@@ -246,6 +252,86 @@ jobs:
           LINUX_VER_STR="$(strings "$IMAGE_PATH" | grep -m1 'Linux version' || true)"
           echo "Built kernel banner: ${LINUX_VER_STR}"
           echo "LINUX_VER_STR=${LINUX_VER_STR}" >> "$GITHUB_ENV"
+
+      - name: Verify KMI 6 ABI & Stock Symbol CRCs
+        env:
+          EFFECTIVE_LOCALVERSION: ${{ inputs.localversion }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="$GITHUB_WORKSPACE/out"
+          VMLINUX="$OUT_DIR/vmlinux"
+          KERNEL_RELEASE="$(cat "$OUT_DIR/include/config/kernel.release")"
+          EXPECTED_RELEASE="6.12.92${EFFECTIVE_LOCALVERSION}"
+
+          echo "=== (a) Release string check ==="
+          echo "kernel.release: ${KERNEL_RELEASE}"
+          echo "expected:       ${EXPECTED_RELEASE}"
+          if [[ "$KERNEL_RELEASE" == *"-4k-android16"* ]] || [ "$KERNEL_RELEASE" != "$EXPECTED_RELEASE" ]; then
+            echo "::error::Release string check failed: got '${KERNEL_RELEASE}', expected '${EXPECTED_RELEASE}'"
+            exit 1
+          fi
+
+          echo "=== (b) Stock KMI 6 symbol CRC check (12 symbols from adsp_loader_dlkm.ko) ==="
+          test -f "$VMLINUX"
+          python3 - "$VMLINUX" << 'PY'
+          import re
+          import subprocess
+          import sys
+
+          vmlinux = sys.argv[1]
+          expected = {
+              "module_layout": "797f2b3e",
+              "__platform_driver_register": "aa482808",
+              "platform_driver_unregister": "cfed1840",
+              "devm_kmalloc": "1c35e129",
+              "kfree": "31359e90",
+              "mutex_lock": "995658e3",
+              "mutex_unlock": "995658e3",
+              "kobject_create_and_add": "5fd0ec0e",
+              "sysfs_create_group": "0e47760e",
+              "queue_work_on": "8f4cd990",
+              "system_wq": "571c73d5",
+              "_printk": "16b5b21d",
+          }
+
+          nm_out = subprocess.check_output(["llvm-nm", vmlinux], text=True)
+          crc_re = re.compile(r"^([0-9a-fA-F]+)\s+A\s+__crc_(\S+)$")
+          actual = {}
+          for line in nm_out.splitlines():
+              m = crc_re.match(line.strip())
+              if m:
+                  addr_hex, sym = m.groups()
+                  if sym in expected:
+                      actual[sym] = addr_hex.lower()[-8:].zfill(8)
+
+          print(f"{'Symbol':<30} {'Expected':<12} {'Actual':<12} {'Status'}")
+          print("-" * 68)
+          failed = False
+          for sym, exp_crc in expected.items():
+              exp_norm = exp_crc.lower().zfill(8)
+              act_crc = actual.get(sym)
+              if act_crc is None:
+                  status = "MISSING"
+                  act_display = "<missing>"
+                  failed = True
+              elif act_crc != exp_norm:
+                  status = "MISMATCH"
+                  act_display = act_crc
+                  failed = True
+              else:
+                  status = "OK"
+                  act_display = act_crc
+              print(f"{sym:<30} {exp_norm:<12} {act_display:<12} {status}")
+
+          if failed:
+              print("::error::KMI 6 stock symbol CRC verification failed!", file=sys.stderr)
+              sys.exit(1)
+          print("All 12 stock KMI 6 symbol CRCs matched!")
+          PY
+
+          echo "=== (c) Diagnostic: struct module size (expected 1600 bytes / 0x640) ==="
+          pahole -C module "$VMLINUX" | tail -n 5 || true
+
 
       - name: Package AnyKernel3 zip (boot partition only, arm64-tools)
         run: |
