@@ -177,9 +177,12 @@ jobs:
           require_cfg 'CONFIG_MODULES=y'
           require_cfg 'CONFIG_MODVERSIONS=y'
           require_cfg 'CONFIG_ANDROID_VENDOR_HOOKS=y'
+          require_cfg 'CONFIG_LOCALVERSION=""'
           require_cfg 'CONFIG_LTO_NONE=y'
           forbid_cfg  'CONFIG_LTO_CLANG_THIN=y'
           forbid_cfg  'CONFIG_LTO_CLANG_FULL=y'
+          require_cfg 'CONFIG_CFI_CLANG=y'
+          require_cfg 'CONFIG_CFI_ICALL_NORMALIZE_INTEGERS=y'
           require_cfg 'CONFIG_MODULE_ALLOW_BTF_MISMATCH=y'
           forbid_cfg  'CONFIG_MODULE_SIG_PROTECT=y'
           forbid_cfg  'CONFIG_MODULE_SIG_FORCE=y'
@@ -210,15 +213,29 @@ jobs:
 
       - name: Build clean GKI Image (LLVM/Clang)
         run: |
+          OUT_DIR="$GITHUB_WORKSPACE/out"
+          EFFECTIVE_LOCALVERSION="${{ inputs.localversion }}"
           make -j"$(nproc)" \
             -C kernel_src \
-            O="$GITHUB_WORKSPACE/out" \
+            O="$OUT_DIR" \
             ARCH=arm64 \
             LLVM=1 \
             LLVM_IAS=1 \
-            LOCALVERSION="${{ inputs.localversion }}" \
+            LOCALVERSION="$EFFECTIVE_LOCALVERSION" \
             Image
-          IMAGE_PATH="$GITHUB_WORKSPACE/out/arch/arm64/boot/Image"
+          KERNEL_RELEASE="$(cat "$OUT_DIR/include/config/kernel.release")"
+          EXPECTED_RELEASE="6.12.92${EFFECTIVE_LOCALVERSION}"
+          echo "kernel.release: ${KERNEL_RELEASE}"
+          echo "expected:       ${EXPECTED_RELEASE}"
+          if [[ "$KERNEL_RELEASE" == *"-4k-android16"* ]]; then
+            echo "::error::Duplicate -4k detected in kernel.release: ${KERNEL_RELEASE}"
+            exit 1
+          fi
+          if [ "$KERNEL_RELEASE" != "$EXPECTED_RELEASE" ]; then
+            echo "::error::kernel.release mismatch: got '${KERNEL_RELEASE}', expected '${EXPECTED_RELEASE}'"
+            exit 1
+          fi
+          IMAGE_PATH="$OUT_DIR/arch/arm64/boot/Image"
           test -f "$IMAGE_PATH"
           IMAGE_SIZE="$(stat -c%s "$IMAGE_PATH")"
           echo "Image size: ${IMAGE_SIZE} bytes"
